@@ -1,0 +1,124 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-test:
+    name: Lint + testes de segurança
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Ruff
+        run: ruff check . && ruff format --check .
+      - name: Testes (cada teste mapeia uma ameaça TM-xx)
+        run: pytest -v --junitxml=results.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: junit-secure
+          path: results.xml
+
+  threat-gate:
+    name: Portão do modelo de ameaças
+    needs: lint-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - uses: actions/download-artifact@v4
+        with:
+          name: junit-secure
+      - name: Toda ameaça STRIDE precisa de mitigação + teste passando
+        run: python scripts/threat_gate.py --junit results.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: threat-model-report
+          path: docs/threat-model.md
+
+  prove-the-gate:
+    name: Prova do portão (build vulnerável tem que reprovar)
+    needs: lint-test
+    runs-on: ubuntu-latest
+    env:
+      INSECURE_DEMO: all
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Liga 9 falhas OWASP de propósito e roda os mesmos testes
+        run: pytest -q --junitxml=insecure.xml || echo "Testes reprovaram, como esperado"
+      - name: O portão precisa barrar o build vulnerável
+        run: python scripts/threat_gate.py --junit insecure.xml --expect-failures
+
+  dast:
+    name: DAST com OWASP ZAP
+    needs: lint-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build da imagem
+        run: docker build -t threatguard:ci .
+      - name: Sobe a API
+        run: |
+          docker run -d --name api -p 8000:8000 -e JWT_SECRET="$(openssl rand -hex 32)" threatguard:ci
+          for i in $(seq 1 30); do curl -fs localhost:8000/healthz && break; sleep 1; done
+          curl -si localhost:8000/healthz
+      - name: Token para o scan autenticado
+        run: |
+          TOKEN=$(curl -fs -X POST localhost:8000/auth/token -H 'Content-Type: application/json' \
+            -d '{"username":"alice","password":"alice-S3nha!"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
+          echo "::add-mask::$TOKEN"
+          echo "TOKEN=$TOKEN" >> "$GITHUB_ENV"
+      - name: ZAP API scan (OpenAPI)
+        run: |
+          chmod 777 .zap
+          set +e
+          docker run --rm --network host -v "$PWD/.zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-api-scan.py -t http://localhost:8000/openapi.json -f openapi -c rules.tsv \
+              -r zap-report.html -J zap-report.json -I \
+              -z "-config replacer.full_list(0).description=auth -config replacer.full_list(0).enabled=true \
+                  -config replacer.full_list(0).matchtype=REQ_HEADER -config replacer.full_list(0).matchstr=Authorization \
+                  -config replacer.full_list(0).regex=false -config replacer.full_list(0).replacement=Bearer\ $TOKEN"
+          echo "zap exit=$?"
+      - name: Resultado do DAST
+        run: python3 scripts/zap_gate.py .zap/zap-report.json .zap/rules.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: .zap/zap-report.*
+      - if: always()
+        run: docker logs api | tail -30
+
+  image-scan:
+    name: Imagem + Trivy
+    needs: lint-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t threatguard:ci .
+      - name: Roda como não-root
+        run: test "$(docker run --rm --entrypoint id threatguard:ci -u)" = "10001"
+      - uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: threatguard:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

@@ -1,0 +1,149 @@
+# Modelo de ameaças como código (STRIDE). Revisado por PR, como qualquer outro código.
+# Regra do CI: toda ameaça precisa de mitigação e de pelo menos um teste automatizado PASSANDO.
+# Ameaça aceita (accepted) precisa de justificativa, dono e data de expiração.
+
+system: ThreatGuard Payments API
+owner: platform-security
+version: 1
+
+assets:
+  - {id: A1, name: Saldo e transferências, classification: crítico}
+  - {id: A2, name: Credenciais e tokens, classification: crítico}
+  - {id: A3, name: Dados pessoais dos clientes, classification: confidencial}
+
+components:
+  - {id: client, name: App do cliente, zone: internet}
+  - {id: api, name: Payments API, zone: dmz}
+  - {id: db, name: Banco de dados, zone: interna}
+  - {id: partner, name: Webhook do parceiro, zone: internet}
+
+flows:
+  - {from: client, to: api, label: "HTTPS + JWT"}
+  - {from: api, to: db, label: "SQL parametrizado"}
+  - {from: api, to: partner, label: "HTTPS (allowlist)"}
+
+threats:
+  - id: TM-01
+    title: Acesso a conta de outro cliente trocando o ID na URL (BOLA)
+    stride: [Information disclosure, Elevation of privilege]
+    owasp: API1:2023
+    component: api
+    likelihood: high
+    impact: high
+    mitigation: Checagem de dono em toda leitura; 404 para conta alheia (não confirma existência)
+    tests: [test_tm01_bola_other_customer_account_is_404, test_tm01_bola_statements_of_other_customer]
+    status: mitigated
+
+  - id: TM-02
+    title: Força bruta no login
+    stride: [Spoofing]
+    owasp: API2:2023
+    component: api
+    likelihood: high
+    impact: high
+    mitigation: Rate limit por IP+usuário (5/min) com 429 e Retry-After; PBKDF2 com 210 mil iterações
+    tests: [test_tm02_login_rate_limited, test_tm02_password_hash_is_slow_and_salted]
+    status: mitigated
+
+  - id: TM-03
+    title: Token forjado ou adulterado (alg none, assinatura, expiração)
+    stride: [Spoofing, Tampering]
+    owasp: API2:2023
+    component: api
+    likelihood: medium
+    impact: high
+    mitigation: Só HS256, assinatura em tempo constante, valida emissor e expiração
+    tests: [test_tm03_alg_none_rejected, test_tm03_tampered_token_rejected, test_tm03_expired_token_rejected]
+    status: mitigated
+
+  - id: TM-04
+    title: Mass assignment aprovando a própria transferência
+    stride: [Tampering, Elevation of privilege]
+    owasp: API3:2023
+    component: api
+    likelihood: medium
+    impact: high
+    mitigation: Allowlist de campos; status sempre definido pelo servidor
+    tests: [test_tm04_extra_fields_rejected]
+    status: mitigated
+
+  - id: TM-05
+    title: Cliente comum acessando função administrativa (BFLA)
+    stride: [Elevation of privilege]
+    owasp: API5:2023
+    component: api
+    likelihood: medium
+    impact: high
+    mitigation: Autorização por papel em todo endpoint administrativo
+    tests: [test_tm05_customer_cannot_list_users]
+    status: mitigated
+
+  - id: TM-06
+    title: SSRF pelo cadastro de webhook (metadata da nuvem, rede interna)
+    stride: [Information disclosure, Elevation of privilege]
+    owasp: API7:2023
+    component: partner
+    likelihood: medium
+    impact: high
+    mitigation: Só HTTPS, allowlist de domínios e bloqueio de IPs privados após resolver o DNS
+    tests: [test_tm06_ssrf_metadata_blocked, test_tm06_ssrf_dns_rebinding_to_private_ip_blocked]
+    status: mitigated
+
+  - id: TM-07
+    title: SQL injection no filtro do extrato
+    stride: [Tampering, Information disclosure]
+    owasp: API8:2023
+    component: db
+    likelihood: medium
+    impact: high
+    mitigation: Consultas sempre parametrizadas
+    tests: [test_tm07_sql_injection_in_memo_filter]
+    status: mitigated
+
+  - id: TM-08
+    title: Transferência duplicada por retry do cliente
+    stride: [Repudiation, Tampering]
+    owasp: API6:2023
+    component: api
+    likelihood: high
+    impact: medium
+    mitigation: Idempotency-Key obrigatório; mesma chave devolve a mesma transferência
+    tests: [test_tm08_idempotency_prevents_double_debit]
+    status: mitigated
+
+  - id: TM-09
+    title: Exposição de dados sensíveis e de detalhes internos
+    stride: [Information disclosure]
+    owasp: API3:2023
+    component: api
+    likelihood: medium
+    impact: medium
+    mitigation: Respostas sem e-mail/hash; erro genérico sem stack trace; login não revela se o usuário existe
+    tests: [test_tm09_admin_listing_has_no_pii, test_tm09_login_does_not_enumerate_users, test_tm09_errors_do_not_leak]
+    status: mitigated
+
+  - id: TM-10
+    title: Clickjacking, sniffing de MIME e cache de dados sensíveis
+    stride: [Information disclosure, Tampering]
+    owasp: API8:2023
+    component: client
+    likelihood: low
+    impact: medium
+    mitigation: Cabeçalhos HSTS, CSP, X-Frame-Options, nosniff e Cache-Control no-store em toda resposta
+    tests: [test_tm10_security_headers_present]
+    status: mitigated
+
+  - id: TM-11
+    title: Negação de serviço por payload gigante
+    stride: [Denial of service]
+    owasp: API4:2023
+    component: api
+    likelihood: low
+    impact: medium
+    mitigation: Tamanho máximo nos campos; limite de corpo e de taxa no gateway de borda
+    tests: [test_tm11_oversized_fields_rejected]
+    status: accepted
+    acceptance:
+      reason: Limite de corpo e WAF ficam no API Gateway, fora deste repositório
+      owner: platform-security
+      expires: 2027-06-30

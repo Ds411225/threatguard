@@ -1,0 +1,15 @@
+# Regras do OWASP ZAP (id<TAB>ação<TAB>descrição). FAIL quebra o build, WARN só registra.
+10010	FAIL	Cookie sem HttpOnly
+10011	FAIL	Cookie sem Secure
+10020	FAIL	Sem anti-clickjacking (X-Frame-Options)
+10021	FAIL	Sem X-Content-Type-Options
+10035	FAIL	Sem Strict-Transport-Security
+10038	FAIL	Sem Content-Security-Policy
+10049	WARN	Conteúdo cacheável
+10062	FAIL	PII exposta
+10096	WARN	Timestamp exposto
+40018	FAIL	SQL Injection
+40012	FAIL	XSS refletido
+40046	FAIL	SSRF
+90022	FAIL	Mensagem de erro da aplicação exposta
+100000	WARN	Erro 4xx/5xx do servidor (esperado em testes de API)

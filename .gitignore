@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.xml
+zap-report.*
+docs/threat-model.md
